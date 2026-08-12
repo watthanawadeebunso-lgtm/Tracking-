@@ -1,0 +1,937 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import {
+  PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer, LineChart, Line, Legend
+} from "recharts";
+import {
+  Atom, Calculator, FlaskConical, Leaf, BookOpen, Languages, Globe2, Target,
+  GraduationCap, Sun, Moon, Plus, X, Check, Trash2, Pencil, Search, Download,
+  Flame, CalendarDays, Home, LayoutGrid, ListChecks, BarChart3, History as HistoryIcon,
+  Trophy, Sparkles, ChevronLeft, ChevronRight, StickyNote
+} from "lucide-react";
+
+/* ---------------------------------- Data ---------------------------------- */
+
+const SUBJECTS = [
+  { id: "physics", name: "Physics", icon: Atom, c: "#8B7FD1", l: "#EDE9FB", dl: "#3A3560" },
+  { id: "math", name: "Mathematics", icon: Calculator, c: "#5FA8D3", l: "#E5F2FA", dl: "#2C4258" },
+  { id: "chemistry", name: "Chemistry", icon: FlaskConical, c: "#5FB88A", l: "#E1F4EA", dl: "#274A3B" },
+  { id: "biology", name: "Biology", icon: Leaf, c: "#94BA3D", l: "#EEF5DA", dl: "#3C4726" },
+  { id: "english", name: "English", icon: BookOpen, c: "#EA9A80", l: "#FCEAE3", dl: "#553427" },
+  { id: "thai", name: "Thai", icon: Languages, c: "#DD87AC", l: "#FAE6EF", dl: "#552F41" },
+  { id: "social", name: "Social Studies", icon: Globe2, c: "#D2A23F", l: "#FAF0DA", dl: "#4F3E1B" },
+  { id: "tpat1", name: "TPAT1", icon: Target, c: "#C07FD6", l: "#F4E7FA", dl: "#472E51" },
+  { id: "tgat", name: "TGAT", icon: GraduationCap, c: "#5FBFA6", l: "#E1F5EF", dl: "#254A41" },
+];
+
+const BLOCKS = [
+  { id: "morning", label: "Morning Session", time: "07:00 – 12:00", hours: 5 },
+  { id: "afternoon", label: "Afternoon Session", time: "13:00 – 18:00", hours: 5 },
+  { id: "evening", label: "Evening Session", time: "19:00 – 23:00", hours: 4 },
+  { id: "lateNight", label: "Late Night Session", time: "23:00 – 00:00", hours: 1 },
+];
+
+const QUOTES = [
+  "Small daily gains lead to big results.",
+  "Discipline is choosing between what you want now and what you want most.",
+  "The exam doesn't test what you know — it tests what you practiced.",
+  "One more page today is one less page tomorrow.",
+  "You don't have to be extreme, just consistent.",
+  "Future you is built from today's focused hour.",
+  "Progress, not perfection.",
+  "Every session completed is a promise kept to yourself.",
+  "Hard now, easy later.",
+  "Your only competition is who you were yesterday.",
+  "Study like it's already your favorite subject.",
+  "Slow progress is still progress.",
+];
+
+const defaultGoals = { physics: 300, math: 400, chemistry: 250, biology: 200, english: 200, thai: 150, social: 150, tpat1: 200, tgat: 200 };
+
+const STORAGE_KEY = "studyTrackerData_v1";
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        sessions: parsed.sessions || [],
+        notes: parsed.notes || {},
+        goals: { ...defaultGoals, ...(parsed.goals || {}) },
+        darkMode: !!parsed.darkMode,
+      };
+    }
+  } catch (e) {}
+  return { sessions: [], notes: {}, goals: defaultGoals, darkMode: false };
+}
+
+/* --------------------------------- Helpers --------------------------------- */
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+function fmtDate(d) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function prettyDate(dateStr) {
+  const d = new Date(dateStr + "T00:00:00");
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+function subjectOf(id) { return SUBJECTS.find((s) => s.id === id); }
+function blockOf(id) { return BLOCKS.find((b) => b.id === id); }
+
+function startOfWeek(date) {
+  const d = new Date(date);
+  const day = (d.getDay() + 6) % 7; // Monday = 0
+  d.setDate(d.getDate() - day);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+function weekDates(date) {
+  const start = startOfWeek(date);
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    return fmtDate(d);
+  });
+}
+
+function calcStreaks(sessions) {
+  const dateSet = new Set(sessions.map((s) => s.date));
+  const sorted = [...dateSet].sort();
+  let longest = 0, run = 0, prev = null;
+  for (const d of sorted) {
+    if (prev) {
+      const diff = (new Date(d) - new Date(prev)) / 86400000;
+      run = diff === 1 ? run + 1 : 1;
+    } else run = 1;
+    longest = Math.max(longest, run);
+    prev = d;
+  }
+  let cursor = new Date();
+  if (!dateSet.has(fmtDate(cursor))) cursor.setDate(cursor.getDate() - 1);
+  let current = 0;
+  while (dateSet.has(fmtDate(cursor))) {
+    current += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return { current, longest };
+}
+
+function hoursBySubject(sessions) {
+  const map = {};
+  SUBJECTS.forEach((s) => (map[s.id] = 0));
+  sessions.forEach((s) => (map[s.subject] = (map[s.subject] || 0) + s.hours));
+  return map;
+}
+function countsBySubject(sessions) {
+  const map = {};
+  SUBJECTS.forEach((s) => (map[s.id] = 0));
+  sessions.forEach((s) => (map[s.subject] = (map[s.subject] || 0) + 1));
+  return map;
+}
+function sumHours(sessions) { return sessions.reduce((a, s) => a + s.hours, 0); }
+
+/* --------------------------------- Theming --------------------------------- */
+
+function useTheme(dark) {
+  return useMemo(() => dark ? {
+    page: "bg-[#1D1B2E]",
+    surface: "bg-[#252238]",
+    surfaceAlt: "bg-[#2C2942]",
+    border: "border-[#3B3756]",
+    text: "text-[#EEEBFA]",
+    textMuted: "text-[#9E99BE]",
+    textFaint: "text-[#6E6989]",
+    navBg: "bg-[#252238]/95",
+    inputBg: "bg-[#1D1B2E]",
+    hover: "hover:bg-[#332F4E]",
+  } : {
+    page: "bg-[#F8F6FB]",
+    surface: "bg-white",
+    surfaceAlt: "bg-[#FBFAFE]",
+    border: "border-[#EBE7F5]",
+    text: "text-[#2E2B3D]",
+    textMuted: "text-[#8B87A0]",
+    textFaint: "text-[#B9B5CC]",
+    navBg: "bg-white/95",
+    inputBg: "bg-[#F8F6FB]",
+    hover: "hover:bg-[#F3F0FA]",
+  }, [dark]);
+}
+
+/* --------------------------------- App --------------------------------- */
+
+export default function App() {
+  const [store, setStore] = useState(loadData);
+  const [tab, setTab] = useState("home");
+  const [noteSubject, setNoteSubject] = useState(null);
+  const [confetti, setConfetti] = useState(false);
+  const [dailyDate, setDailyDate] = useState(fmtDate(new Date()));
+
+  const T = useTheme(store.darkMode);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  }, [store]);
+
+  const { sessions, notes, goals, darkMode } = store;
+
+  const streak = useMemo(() => calcStreaks(sessions), [sessions]);
+  const hbs = useMemo(() => hoursBySubject(sessions), [sessions]);
+  const cbs = useMemo(() => countsBySubject(sessions), [sessions]);
+
+  const today = fmtDate(new Date());
+  const todaySessions = sessions.filter((s) => s.date === today);
+  const todayHours = sumHours(todaySessions);
+
+  const wDates = weekDates(new Date());
+  const weekSessions = sessions.filter((s) => wDates.includes(s.date));
+  const weekHours = sumHours(weekSessions);
+
+  const now = new Date();
+  const monthSessions = sessions.filter((s) => {
+    const d = new Date(s.date + "T00:00:00");
+    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  });
+  const monthHours = sumHours(monthSessions);
+
+  const quote = QUOTES[Math.floor(
+    (Date.now() / 86400000) % QUOTES.length
+  )];
+
+  function setSessions(updater) {
+    setStore((prev) => ({ ...prev, sessions: typeof updater === "function" ? updater(prev.sessions) : updater }));
+  }
+
+  function toggleSession(date, block, subjectId) {
+    setSessions((prev) => {
+      const existing = prev.find((s) => s.date === date && s.block === block);
+      let next;
+      if (existing && existing.subject === subjectId) {
+        next = prev.filter((s) => s.id !== existing.id);
+      } else if (existing) {
+        next = prev.map((s) => s.id === existing.id ? { ...s, subject: subjectId } : s);
+      } else {
+        next = [...prev, { id: uid(), date, block, subject: subjectId, hours: blockOf(block).hours }];
+      }
+      // confetti check for that date
+      const dateBlocks = new Set(next.filter((s) => s.date === date).map((s) => s.block));
+      if (BLOCKS.every((b) => dateBlocks.has(b.id))) {
+        triggerConfetti();
+      }
+      return next;
+    });
+  }
+
+  function removeSession(id) {
+    setSessions((prev) => prev.filter((s) => s.id !== id));
+  }
+
+  function triggerConfetti() {
+    setConfetti(true);
+    setTimeout(() => setConfetti(false), 2600);
+  }
+
+  function saveNotes(subjectId, newNotes) {
+    setStore((prev) => ({ ...prev, notes: { ...prev.notes, [subjectId]: newNotes } }));
+  }
+
+  function setGoals(newGoals) {
+    setStore((prev) => ({ ...prev, goals: newGoals }));
+  }
+
+  function toggleDark() {
+    setStore((prev) => ({ ...prev, darkMode: !prev.darkMode }));
+  }
+
+  function exportCSV() {
+    const rows = [["Date", "Time Block", "Subject", "Hours"]];
+    [...sessions].sort((a, b) => a.date.localeCompare(b.date)).forEach((s) => {
+      rows.push([s.date, blockOf(s.block)?.label || s.block, subjectOf(s.subject)?.name || s.subject, s.hours]);
+    });
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "study_history.csv"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const NAV = [
+    { id: "home", label: "Home", icon: Home },
+    { id: "dashboard", label: "Subjects", icon: LayoutGrid },
+    { id: "daily", label: "Tracker", icon: ListChecks },
+    { id: "stats", label: "Stats", icon: BarChart3 },
+    { id: "history", label: "History", icon: HistoryIcon },
+    { id: "goals", label: "Goals", icon: Trophy },
+    { id: "calendar", label: "Calendar", icon: CalendarDays },
+  ];
+
+  return (
+    <div className={`min-h-screen ${T.page} ${T.text} font-body transition-colors duration-300`}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
+        .font-display { font-family: 'Fraunces', serif; }
+        .font-body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .font-mono { font-family: 'JetBrains Mono', monospace; }
+        @keyframes fall {
+          0% { transform: translateY(-10vh) rotate(0deg); opacity: 1; }
+          100% { transform: translateY(105vh) rotate(360deg); opacity: 0.9; }
+        }
+        .confetti-piece { position: fixed; top: 0; border-radius: 2px; animation: fall linear forwards; z-index: 100; }
+        @keyframes popIn { from { opacity:0; transform: scale(0.94) translateY(6px);} to {opacity:1; transform: scale(1) translateY(0);} }
+        .pop-in { animation: popIn 0.25s ease-out; }
+        ::-webkit-scrollbar { height: 6px; width: 6px; }
+        ::-webkit-scrollbar-thumb { background: ${darkMode ? "#443f66" : "#e3ddf2"}; border-radius: 10px; }
+        @media (prefers-reduced-motion: reduce) {
+          .confetti-piece, .pop-in { animation: none !important; }
+        }
+      `}</style>
+
+      {confetti && <Confetti />}
+
+      {/* Top bar */}
+      <header className={`sticky top-0 z-40 ${T.navBg} backdrop-blur border-b ${T.border}`}>
+        <div className="max-w-6xl mx-auto px-4 md:px-8 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#8B7FD1] to-[#EA9A80] flex items-center justify-center">
+              <Sparkles size={16} className="text-white" />
+            </div>
+            <span className="font-display italic text-lg tracking-tight">Study Tracker</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={exportCSV}
+              className={`hidden sm:flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-full border ${T.border} ${T.hover} ${T.textMuted} transition`}
+            >
+              <Download size={13} /> Export CSV
+            </button>
+            <button
+              onClick={toggleDark}
+              className={`w-9 h-9 rounded-full border ${T.border} ${T.hover} flex items-center justify-center transition`}
+              aria-label="Toggle dark mode"
+            >
+              {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+          </div>
+        </div>
+        {/* desktop nav */}
+        <nav className="hidden md:flex max-w-6xl mx-auto px-8 gap-1 pb-2">
+          {NAV.map((n) => (
+            <button
+              key={n.id}
+              onClick={() => setTab(n.id)}
+              className={`flex items-center gap-1.5 text-sm px-3.5 py-1.5 rounded-full transition font-medium ${
+                tab === n.id ? "bg-[#8B7FD1] text-white" : `${T.textMuted} ${T.hover}`
+              }`}
+            >
+              <n.icon size={14} /> {n.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 md:px-8 py-6 pb-24 md:pb-10">
+        {tab === "home" && (
+          <HomeView T={T} today={today} streak={streak} todaySessions={todaySessions} todayHours={todayHours}
+            hbs={hbs} quote={quote} setTab={setTab} />
+        )}
+        {tab === "dashboard" && (
+          <DashboardView T={T} hbs={hbs} cbs={cbs} goals={goals} setNoteSubject={setNoteSubject} />
+        )}
+        {tab === "daily" && (
+          <DailyView T={T} date={dailyDate} setDate={setDailyDate} sessions={sessions} toggleSession={toggleSession} />
+        )}
+        {tab === "stats" && (
+          <StatsView T={T} darkMode={darkMode} sessions={sessions} hbs={hbs} todayHours={todayHours} weekHours={weekHours} monthHours={monthHours} wDates={wDates} />
+        )}
+        {tab === "history" && (
+          <HistoryView T={T} sessions={sessions} removeSession={removeSession} exportCSV={exportCSV} />
+        )}
+        {tab === "goals" && (
+          <GoalsView T={T} goals={goals} setGoals={setGoals} hbs={hbs} />
+        )}
+        {tab === "calendar" && (
+          <CalendarView T={T} sessions={sessions} />
+        )}
+      </main>
+
+      {/* mobile bottom nav */}
+      <nav className={`md:hidden fixed bottom-0 left-0 right-0 z-40 ${T.navBg} backdrop-blur border-t ${T.border} px-1 py-1.5 flex justify-between`}>
+        {NAV.map((n) => (
+          <button
+            key={n.id}
+            onClick={() => setTab(n.id)}
+            className={`flex-1 flex flex-col items-center gap-0.5 py-1 rounded-xl text-[10px] font-medium transition ${
+              tab === n.id ? "text-[#8B7FD1]" : T.textFaint
+            }`}
+          >
+            <n.icon size={17} />
+            {n.label}
+          </button>
+        ))}
+      </nav>
+
+      {noteSubject && (
+        <NoteModal
+          T={T}
+          subject={subjectOf(noteSubject)}
+          notes={notes[noteSubject] || []}
+          onSave={(n) => saveNotes(noteSubject, n)}
+          onClose={() => setNoteSubject(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------- Confetti ------------------------------- */
+
+function Confetti() {
+  const pieces = useMemo(() => {
+    const colors = SUBJECTS.map((s) => s.c);
+    return Array.from({ length: 70 }, (_, i) => ({
+      id: i,
+      left: Math.random() * 100,
+      size: 5 + Math.random() * 6,
+      color: colors[i % colors.length],
+      delay: Math.random() * 0.4,
+      dur: 2 + Math.random() * 1.4,
+    }));
+  }, []);
+  return (
+    <div className="pointer-events-none fixed inset-0 overflow-hidden">
+      {pieces.map((p) => (
+        <div
+          key={p.id}
+          className="confetti-piece"
+          style={{
+            left: `${p.left}%`,
+            width: p.size,
+            height: p.size * 1.4,
+            background: p.color,
+            animationDelay: `${p.delay}s`,
+            animationDuration: `${p.dur}s`,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------- Home -------------------------------- */
+
+function HomeView({ T, today, streak, todaySessions, todayHours, hbs, quote, setTab }) {
+  const displayDate = new Date(today + "T00:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return (
+    <div className="space-y-6 pop-in">
+      <div className={`rounded-3xl p-6 md:p-8 ${T.surface} border ${T.border} relative overflow-hidden`}>
+        <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-gradient-to-br from-[#8B7FD1]/20 to-[#EA9A80]/20 blur-2xl" />
+        <p className={`text-xs uppercase tracking-widest ${T.textMuted} font-semibold`}>{displayDate}</p>
+        <h1 className="font-display text-3xl md:text-4xl mt-1 mb-4">Ready to lock in? 📚</h1>
+        <p className={`italic font-display text-base ${T.textMuted} max-w-xl`}>"{quote}"</p>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-6">
+          <StatPill T={T} icon={Flame} label="Current Streak" value={`${streak.current}d`} color="#EA9A80" />
+          <StatPill T={T} icon={Trophy} label="Longest Streak" value={`${streak.longest}d`} color="#D2A23F" />
+          <StatPill T={T} icon={ListChecks} label="Sessions Today" value={`${todaySessions.length}/4`} color="#5FB88A" />
+          <StatPill T={T} icon={BarChart3} label="Hours Today" value={`${todayHours}h`} color="#8B7FD1" />
+        </div>
+      </div>
+
+      <div>
+        <h2 className={`text-sm font-bold uppercase tracking-wider ${T.textMuted} mb-3`}>Quick Summary</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {SUBJECTS.map((s) => (
+            <div key={s.id} className={`rounded-2xl p-4 border ${T.border} ${T.surface} flex flex-col gap-2`}>
+              <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: s.l }}>
+                <s.icon size={16} style={{ color: s.c }} />
+              </div>
+              <p className={`text-xs font-medium ${T.textMuted}`}>{s.name}</p>
+              <p className="font-mono font-bold text-lg">{hbs[s.id] || 0}<span className={`text-xs font-normal ${T.textFaint}`}> h</span></p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <button onClick={() => setTab("daily")} className="w-full sm:w-auto rounded-full bg-[#8B7FD1] hover:bg-[#7A6EC2] text-white font-semibold text-sm px-6 py-3 transition flex items-center justify-center gap-2">
+        <ListChecks size={15} /> Go to Daily Tracker
+      </button>
+    </div>
+  );
+}
+
+function StatPill({ T, icon: Icon, label, value, color }) {
+  return (
+    <div className={`rounded-2xl p-4 ${T.surfaceAlt} border ${T.border}`}>
+      <div className="w-8 h-8 rounded-full flex items-center justify-center mb-2" style={{ background: color + "22" }}>
+        <Icon size={15} style={{ color }} />
+      </div>
+      <p className="font-mono font-bold text-xl">{value}</p>
+      <p className={`text-[11px] ${T.textMuted} font-medium`}>{label}</p>
+    </div>
+  );
+}
+
+/* ------------------------------ Dashboard ------------------------------ */
+
+function DashboardView({ T, hbs, cbs, goals, setNoteSubject }) {
+  return (
+    <div className="pop-in">
+      <h1 className="font-display text-2xl md:text-3xl mb-1">Subjects</h1>
+      <p className={`text-sm ${T.textMuted} mb-5`}>Track sessions, hours, and notes for each subject.</p>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {SUBJECTS.map((s) => {
+          const goal = goals[s.id] || 1;
+          const hrs = hbs[s.id] || 0;
+          const pct = Math.min(100, Math.round((hrs / goal) * 100));
+          return (
+            <div key={s.id} className={`rounded-2xl p-5 border ${T.border} ${T.surface} hover:-translate-y-0.5 transition-transform`}>
+              <div className="flex items-start justify-between mb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: s.l }}>
+                    <s.icon size={18} style={{ color: s.c }} />
+                  </div>
+                  <div>
+                    <p className="font-semibold text-sm">{s.name}</p>
+                    <p className={`text-[11px] ${T.textFaint}`}>{cbs[s.id] || 0} sessions</p>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-end justify-between mb-1.5">
+                <span className="font-mono font-bold text-lg">{hrs}<span className={`text-xs font-normal ${T.textFaint}`}> / {goal}h</span></span>
+                <span className="text-xs font-semibold" style={{ color: s.c }}>{pct}%</span>
+              </div>
+              <div className={`h-2 rounded-full ${T.surfaceAlt} overflow-hidden mb-4`}>
+                <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: s.c }} />
+              </div>
+              <button
+                onClick={() => setNoteSubject(s.id)}
+                className={`w-full text-xs font-semibold rounded-full border ${T.border} ${T.hover} py-2 flex items-center justify-center gap-1.5 transition`}
+              >
+                <StickyNote size={13} /> Add Note
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Daily -------------------------------- */
+
+function DailyView({ T, date, setDate, sessions, toggleSession }) {
+  const dayRecords = sessions.filter((s) => s.date === date);
+  const shiftDate = (delta) => {
+    const d = new Date(date + "T00:00:00");
+    d.setDate(d.getDate() + delta);
+    setDate(fmtDate(d));
+  };
+  const isToday = date === fmtDate(new Date());
+
+  return (
+    <div className="pop-in">
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h1 className="font-display text-2xl md:text-3xl mb-1">Daily Tracker</h1>
+          <p className={`text-sm ${T.textMuted}`}>{prettyDate(date)} {isToday && <span className="text-[#8B7FD1] font-semibold">· Today</span>}</p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button onClick={() => shiftDate(-1)} className={`w-9 h-9 rounded-full border ${T.border} ${T.hover} flex items-center justify-center`}><ChevronLeft size={16} /></button>
+          <button onClick={() => setDate(fmtDate(new Date()))} className={`px-3 h-9 rounded-full border ${T.border} ${T.hover} text-xs font-semibold`}>Today</button>
+          <button onClick={() => shiftDate(1)} className={`w-9 h-9 rounded-full border ${T.border} ${T.hover} flex items-center justify-center`}><ChevronRight size={16} /></button>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        {BLOCKS.map((b) => {
+          const rec = dayRecords.find((r) => r.block === b.id);
+          const selSubject = rec ? subjectOf(rec.subject) : null;
+          return (
+            <div key={b.id} className={`rounded-2xl p-5 border ${T.border} ${T.surface}`}>
+              <div className="flex items-center justify-between mb-3.5">
+                <div>
+                  <p className="font-semibold text-sm flex items-center gap-2">
+                    {b.label}
+                    {rec && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5FB88A]"><Check size={13} /> Completed</span>}
+                  </p>
+                  <p className={`text-xs ${T.textFaint} font-mono`}>{b.time} · {b.hours}h</p>
+                </div>
+                {selSubject && (
+                  <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: selSubject.l }}>
+                    <selSubject.icon size={15} style={{ color: selSubject.c }} />
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {SUBJECTS.map((s) => {
+                  const active = rec && rec.subject === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => toggleSession(date, b.id, s.id)}
+                      className={`flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-full border transition ${
+                        active ? "text-white border-transparent" : `${T.border} ${T.hover} ${T.textMuted}`
+                      }`}
+                      style={active ? { background: s.c } : {}}
+                    >
+                      {active && <Check size={12} />}
+                      <s.icon size={12} />
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Stats -------------------------------- */
+
+const RANGE_COLORS = ["#8B7FD1", "#5FA8D3", "#5FB88A", "#94BA3D", "#EA9A80", "#DD87AC", "#D2A23F", "#C07FD6", "#5FBFA6"];
+
+function StatsView({ T, darkMode, sessions, hbs, todayHours, weekHours, monthHours, wDates }) {
+  const pieData = SUBJECTS.map((s) => ({ name: s.name, value: hbs[s.id] || 0, color: s.c })).filter((d) => d.value > 0);
+  const weekData = wDates.map((d) => ({
+    day: new Date(d + "T00:00:00").toLocaleDateString("en-GB", { weekday: "short" }),
+    hours: sumHours(sessions.filter((s) => s.date === d)),
+  }));
+
+  // last 30 days trend
+  const trendData = Array.from({ length: 30 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (29 - i));
+    const ds = fmtDate(d);
+    return { date: d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }), hours: sumHours(sessions.filter((s) => s.date === ds)) };
+  });
+
+  const gridColor = darkMode ? "#3B3756" : "#EBE7F5";
+  const tickColor = darkMode ? "#9E99BE" : "#8B87A0";
+
+  return (
+    <div className="pop-in space-y-6">
+      <h1 className="font-display text-2xl md:text-3xl">Statistics</h1>
+      <div className="grid grid-cols-3 gap-3">
+        <StatPill T={T} icon={BarChart3} label="Today" value={`${todayHours}h`} color="#8B7FD1" />
+        <StatPill T={T} icon={BarChart3} label="This Week" value={`${weekHours}h`} color="#5FB88A" />
+        <StatPill T={T} icon={BarChart3} label="This Month" value={`${monthHours}h`} color="#EA9A80" />
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <div className={`rounded-2xl p-5 border ${T.border} ${T.surface}`}>
+          <p className="font-semibold text-sm mb-4">Hours by Subject</p>
+          {pieData.length === 0 ? <EmptyChart T={T} /> : (
+            <ResponsiveContainer width="100%" height={260}>
+              <PieChart>
+                <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={55} outerRadius={90} paddingAngle={2}>
+                  {pieData.map((d, i) => <Cell key={i} fill={d.color} />)}
+                </Pie>
+                <Tooltip contentStyle={{ borderRadius: 12, border: "none", fontSize: 12 }} />
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        <div className={`rounded-2xl p-5 border ${T.border} ${T.surface}`}>
+          <p className="font-semibold text-sm mb-4">This Week</p>
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={weekData}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis dataKey="day" tick={{ fontSize: 11, fill: tickColor }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: tickColor }} axisLine={false} tickLine={false} />
+              <Tooltip contentStyle={{ borderRadius: 12, border: "none", fontSize: 12 }} />
+              <Bar dataKey="hours" fill="#8B7FD1" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className={`rounded-2xl p-5 border ${T.border} ${T.surface} lg:col-span-2`}>
+          <p className="font-semibold text-sm mb-4">30-Day Trend</p>
+          <ResponsiveContainer width="100%" height={240}>
+            <LineChart data={trendData}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis dataKey="date" tick={{ fontSize: 10, fill: tickColor }} axisLine={false} tickLine={false} interval={4} />
+              <YAxis tick={{ fontSize: 11, fill: tickColor }} axisLine={false} tickLine={false} />
+              <Tooltip contentStyle={{ borderRadius: 12, border: "none", fontSize: 12 }} />
+              <Line type="monotone" dataKey="hours" stroke="#EA9A80" strokeWidth={2.5} dot={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EmptyChart({ T }) {
+  return <div className={`h-[260px] flex items-center justify-center text-sm ${T.textFaint}`}>No study data yet</div>;
+}
+
+/* ------------------------------- History ------------------------------- */
+
+function HistoryView({ T, sessions, removeSession }) {
+  const [q, setQ] = useState("");
+  const [filterSubject, setFilterSubject] = useState("all");
+
+  const rows = [...sessions]
+    .filter((s) => filterSubject === "all" || s.subject === filterSubject)
+    .filter((s) => {
+      if (!q.trim()) return true;
+      const subj = subjectOf(s.subject)?.name.toLowerCase() || "";
+      return subj.includes(q.toLowerCase()) || s.date.includes(q);
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || a.block.localeCompare(b.block));
+
+  return (
+    <div className="pop-in">
+      <h1 className="font-display text-2xl md:text-3xl mb-1">Study History</h1>
+      <p className={`text-sm ${T.textMuted} mb-5`}>{rows.length} record{rows.length !== 1 ? "s" : ""}</p>
+
+      <div className="flex flex-col sm:flex-row gap-2 mb-4">
+        <div className={`flex-1 flex items-center gap-2 rounded-full border ${T.border} ${T.inputBg} px-4 py-2.5`}>
+          <Search size={14} className={T.textFaint} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by subject or date..." className={`bg-transparent outline-none text-sm w-full ${T.text}`} />
+        </div>
+        <select value={filterSubject} onChange={(e) => setFilterSubject(e.target.value)} className={`rounded-full border ${T.border} ${T.inputBg} px-4 py-2.5 text-sm outline-none ${T.text}`}>
+          <option value="all">All subjects</option>
+          {SUBJECTS.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+      </div>
+
+      <div className={`rounded-2xl border ${T.border} ${T.surface} divide-y ${T.border} overflow-hidden`}>
+        {rows.length === 0 && <p className={`p-6 text-sm text-center ${T.textFaint}`}>No records match.</p>}
+        {rows.map((r) => {
+          const s = subjectOf(r.subject), b = blockOf(r.block);
+          return (
+            <div key={r.id} className="flex items-center justify-between px-4 py-3 gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 shrink-0 rounded-lg flex items-center justify-center" style={{ background: s.l }}>
+                  <s.icon size={16} style={{ color: s.c }} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold truncate">{s.name}</p>
+                  <p className={`text-xs ${T.textFaint} font-mono truncate`}>{prettyDate(r.date)} · {b.time}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-xs font-semibold">{r.hours}h</span>
+                <button onClick={() => removeSession(r.id)} className={`w-8 h-8 rounded-full flex items-center justify-center ${T.hover} text-[#D9887B]`}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Goals -------------------------------- */
+
+function GoalsView({ T, goals, setGoals, hbs }) {
+  const [local, setLocal] = useState(goals);
+  useEffect(() => setLocal(goals), [goals]);
+
+  return (
+    <div className="pop-in">
+      <h1 className="font-display text-2xl md:text-3xl mb-1">Goals</h1>
+      <p className={`text-sm ${T.textMuted} mb-5`}>Set target hours per subject before the exam.</p>
+      <div className="grid sm:grid-cols-2 gap-4">
+        {SUBJECTS.map((s) => {
+          const goal = local[s.id] || 0;
+          const hrs = hbs[s.id] || 0;
+          const pct = goal > 0 ? Math.min(100, Math.round((hrs / goal) * 100)) : 0;
+          return (
+            <div key={s.id} className={`rounded-2xl p-5 border ${T.border} ${T.surface}`}>
+              <div className="flex items-center gap-2.5 mb-3">
+                <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{ background: s.l }}>
+                  <s.icon size={16} style={{ color: s.c }} />
+                </div>
+                <p className="font-semibold text-sm">{s.name}</p>
+              </div>
+              <div className="flex items-center gap-2 mb-3">
+                <span className={`text-xs ${T.textMuted}`}>Target hours</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={goal}
+                  onChange={(e) => setLocal({ ...local, [s.id]: Number(e.target.value) || 0 })}
+                  onBlur={() => setGoals(local)}
+                  className={`w-24 ml-auto rounded-lg border ${T.border} ${T.inputBg} px-2.5 py-1 text-sm font-mono outline-none`}
+                />
+              </div>
+              <div className="flex items-end justify-between mb-1.5">
+                <span className="font-mono font-bold text-base">{hrs} / {goal}h</span>
+                <span className="text-xs font-semibold" style={{ color: s.c }}>{pct}%</span>
+              </div>
+              <div className={`h-2 rounded-full ${T.surfaceAlt} overflow-hidden`}>
+                <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: s.c }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------- Calendar ------------------------------- */
+
+function CalendarView({ T, sessions }) {
+  const [cursor, setCursor] = useState(new Date());
+  const year = cursor.getFullYear(), month = cursor.getMonth();
+  const firstDay = new Date(year, month, 1);
+  const startOffset = (firstDay.getDay() + 6) % 7; // Monday-first
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+  const cells = [];
+  for (let i = 0; i < startOffset; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+
+  const shiftMonth = (delta) => setCursor(new Date(year, month + delta, 1));
+
+  return (
+    <div className="pop-in">
+      <div className="flex items-center justify-between mb-5">
+        <h1 className="font-display text-2xl md:text-3xl">{cursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</h1>
+        <div className="flex items-center gap-1.5">
+          <button onClick={() => shiftMonth(-1)} className={`w-9 h-9 rounded-full border ${T.border} ${T.hover} flex items-center justify-center`}><ChevronLeft size={16} /></button>
+          <button onClick={() => setCursor(new Date())} className={`px-3 h-9 rounded-full border ${T.border} ${T.hover} text-xs font-semibold`}>Today</button>
+          <button onClick={() => shiftMonth(1)} className={`w-9 h-9 rounded-full border ${T.border} ${T.hover} flex items-center justify-center`}><ChevronRight size={16} /></button>
+        </div>
+      </div>
+
+      <div className={`rounded-2xl border ${T.border} ${T.surface} p-4`}>
+        <div className={`grid grid-cols-7 gap-1.5 mb-2 text-[11px] font-semibold ${T.textFaint} text-center`}>
+          {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d}>{d}</div>)}
+        </div>
+        <div className="grid grid-cols-7 gap-1.5">
+          {cells.map((d, i) => {
+            if (!d) return <div key={i} />;
+            const ds = fmtDate(new Date(year, month, d));
+            const dayRecords = sessions.filter((s) => s.date === ds);
+            const hrs = sumHours(dayRecords);
+            const subjectsToday = [...new Set(dayRecords.map((r) => r.subject))].slice(0, 3);
+            const isToday = ds === fmtDate(new Date());
+            const intensity = hrs === 0 ? 0 : hrs < 4 ? 1 : hrs < 9 ? 2 : 3;
+            const bgByIntensity = [
+              T.surfaceAlt,
+              "bg-[#EDE9FB] dark:bg-[#3A3560]",
+              "bg-[#C9BEEF]",
+              "bg-[#8B7FD1]",
+            ];
+            return (
+              <div key={i} className={`aspect-square rounded-lg p-1.5 flex flex-col justify-between border ${isToday ? "border-[#8B7FD1]" : T.border} ${intensity === 3 ? "" : ""}`}
+                style={{ background: intensity === 0 ? undefined : ["", "#EDE9FB", "#C9BEEF", "#8B7FD1"][intensity] }}
+              >
+                <span className={`text-[10px] font-mono font-semibold ${intensity === 3 ? "text-white" : T.textMuted}`}>{d}</span>
+                {subjectsToday.length > 0 && (
+                  <div className="flex gap-0.5 flex-wrap">
+                    {subjectsToday.map((sid) => (
+                      <span key={sid} className="w-1.5 h-1.5 rounded-full" style={{ background: intensity === 3 ? "#fff" : subjectOf(sid).c }} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-3 mt-4 text-[11px] font-medium">
+          <span className={T.textFaint}>Less</span>
+          {["", "#EDE9FB", "#C9BEEF", "#8B7FD1"].map((c, i) => (
+            <span key={i} className={`w-4 h-4 rounded ${T.border} border`} style={{ background: c || undefined }} />
+          ))}
+          <span className={T.textFaint}>More</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------ Note Modal ------------------------------ */
+
+function NoteModal({ T, subject, notes, onSave, onClose }) {
+  const [draft, setDraft] = useState("");
+  const [editingId, setEditingId] = useState(null);
+  const [editText, setEditText] = useState("");
+
+  function addNote() {
+    if (!draft.trim()) return;
+    onSave([{ id: uid(), text: draft.trim(), createdAt: Date.now() }, ...notes]);
+    setDraft("");
+  }
+  function deleteNote(id) {
+    onSave(notes.filter((n) => n.id !== id));
+  }
+  function startEdit(n) {
+    setEditingId(n.id);
+    setEditText(n.text);
+  }
+  function saveEdit(id) {
+    onSave(notes.map((n) => n.id === id ? { ...n, text: editText } : n));
+    setEditingId(null);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className={`relative w-full sm:max-w-md ${T.surface} rounded-t-3xl sm:rounded-3xl border ${T.border} p-5 sm:p-6 max-h-[85vh] overflow-y-auto pop-in`}>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg flex items-center justify-center" style={{ background: subject.l }}>
+              <subject.icon size={17} style={{ color: subject.c }} />
+            </div>
+            <h2 className="font-display text-xl">{subject.name} Notes</h2>
+          </div>
+          <button onClick={onClose} className={`w-8 h-8 rounded-full flex items-center justify-center ${T.hover}`}><X size={16} /></button>
+        </div>
+
+        <div className="flex gap-2 mb-5">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Write a note..."
+            rows={2}
+            className={`flex-1 rounded-xl border ${T.border} ${T.inputBg} px-3 py-2 text-sm outline-none resize-none ${T.text}`}
+          />
+          <button onClick={addNote} className="rounded-xl bg-[#8B7FD1] hover:bg-[#7A6EC2] text-white w-11 flex items-center justify-center shrink-0 transition">
+            <Plus size={18} />
+          </button>
+        </div>
+
+        <div className="space-y-2.5">
+          {notes.length === 0 && <p className={`text-sm ${T.textFaint} text-center py-6`}>No notes yet for {subject.name}.</p>}
+          {notes.map((n) => (
+            <div key={n.id} className={`rounded-xl border ${T.border} ${T.surfaceAlt} p-3`}>
+              {editingId === n.id ? (
+                <div className="space-y-2">
+                  <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={2} className={`w-full rounded-lg border ${T.border} ${T.inputBg} px-2.5 py-1.5 text-sm outline-none resize-none ${T.text}`} />
+                  <div className="flex gap-2 justify-end">
+                    <button onClick={() => setEditingId(null)} className={`text-xs font-semibold px-3 py-1.5 rounded-full ${T.hover}`}>Cancel</button>
+                    <button onClick={() => saveEdit(n.id)} className="text-xs font-semibold px-3 py-1.5 rounded-full bg-[#8B7FD1] text-white">Save</button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-sm whitespace-pre-wrap">{n.text}</p>
+                  <div className="flex gap-1 shrink-0">
+                    <button onClick={() => startEdit(n)} className={`w-7 h-7 rounded-full flex items-center justify-center ${T.hover}`}><Pencil size={12} /></button>
+                    <button onClick={() => deleteNote(n.id)} className={`w-7 h-7 rounded-full flex items-center justify-center ${T.hover} text-[#D9887B]`}><Trash2 size={12} /></button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
